@@ -138,7 +138,11 @@ async def test_cli_separates_policy_after_repository_validation():
     manifest = {
         "version": 1,
         "files": [
-            {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            {
+                "path": path,
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
             for path, data in entries
         ],
     }
