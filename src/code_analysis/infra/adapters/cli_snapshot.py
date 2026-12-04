@@ -18,7 +18,10 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
-from code_analysis.domain.services.accepted_exceptions import POLICY_PATH, separate_policy
+from code_analysis.domain.services.accepted_exceptions import (
+    POLICY_PATH,
+    separate_policy,
+)
 
 MANIFEST_PATH = ".titvo-manifest.json"
 SCAN_MANIFEST_SUFFIX = "scan-manifest.json"

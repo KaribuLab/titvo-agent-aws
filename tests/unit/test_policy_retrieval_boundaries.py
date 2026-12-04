@@ -28,7 +28,11 @@ async def retrieve(mode, path, response, storage_prefix=None):
     client = MagicMock()
     client.get_tools = AsyncMock(return_value=tools)
     result = await MCPRetrievalNode(client)(
-        {"repository_url": "https://example.invalid/repo", "commit_hash": "sha", "scan_mode": mode}
+        {
+            "repository_url": "https://example.invalid/repo",
+            "commit_hash": "sha",
+            "scan_mode": mode,
+        }
     )
     assert tools[-1].ainvoke.call_count == 2
     return result
@@ -36,12 +40,26 @@ async def retrieve(mode, path, response, storage_prefix=None):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["commit", "full"])
-@pytest.mark.parametrize("path", ["nested/.titvoignore.yml", "other/.titvoignore.yml", "sha/nested/.titvoignore.yml", "snapshot/nested/.titvoignore.yml", "src/bad.py"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "nested/.titvoignore.yml",
+        "other/.titvoignore.yml",
+        "sha/nested/.titvoignore.yml",
+        "snapshot/nested/.titvoignore.yml",
+        "src/bad.py",
+    ],
+)
 @pytest.mark.parametrize("failure", [errno.EACCES, errno.EIO, None])
 async def test_non_policy_read_failure_is_best_effort(mode, path, failure, caplog):
     response = OSError(failure, "read failed") if failure else {"content": None}
-    result = await retrieve(mode, path, response, "snapshot" if mode == "full" else None)
-    assert result == {"files": [{"path": "src/good.py", "content": "code"}], "scaned_files": 1, "mcp_error": None}
+    prefix = "snapshot" if mode == "full" else None
+    result = await retrieve(mode, path, response, prefix)
+    assert result == {
+        "files": [{"path": "src/good.py", "content": "code"}],
+        "scaned_files": 1,
+        "mcp_error": None,
+    }
     if failure:
         assert f"Failed to read file {path}" in caplog.text
 
@@ -57,7 +75,10 @@ async def test_non_policy_read_failure_is_best_effort(mode, path, failure, caplo
 async def test_exact_policy_read_failure_is_fatal(mode, prefix, path, failure):
     response = OSError(failure, "read failed") if failure else {"content": None}
     assert await retrieve(mode, path, response, prefix) == {
-        "mcp_error": "Could not read .titvoignore.yml", "status": "FAILED", "scaned_files": 0, "files": []
+        "mcp_error": "Could not read .titvoignore.yml",
+        "status": "FAILED",
+        "scaned_files": 0,
+        "files": [],
     }
 
 
@@ -69,4 +90,9 @@ async def test_exact_policy_read_failure_is_fatal(mode, prefix, path, failure):
 async def test_valid_policy_and_source_paths_preserved(mode, prefix, path):
     policy = "version: 1\nexceptions: []\n"
     result = await retrieve(mode, path, {"content": policy}, prefix)
-    assert result == {"files": [{"path": "src/good.py", "content": "code"}], "scaned_files": 1, "mcp_error": None, "accepted_exceptions_text": policy}
+    assert result == {
+        "files": [{"path": "src/good.py", "content": "code"}],
+        "scaned_files": 1,
+        "mcp_error": None,
+        "accepted_exceptions_text": policy,
+    }

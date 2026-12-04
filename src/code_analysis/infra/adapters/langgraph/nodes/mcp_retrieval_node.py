@@ -173,7 +173,9 @@ class MCPRetrievalNode:
 
             files_content = []
             for file_path in file_paths:
-                normalized_path = self._normalize_storage_path(file_path, storage_prefix)
+                normalized_path = self._normalize_storage_path(
+                    file_path, storage_prefix
+                )
                 # Match the same exact paths separated as policy below, not namesakes.
                 is_policy = normalized_path in (
                     ".titvoignore.yml",
