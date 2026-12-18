@@ -3,6 +3,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
+from code_analysis.domain.entities.task_failure import TaskFailure
+
 
 class TaskSource(Enum):
     GITHUB = "github"
@@ -17,6 +19,10 @@ class TaskStatus(Enum):
     FAILED = "FAILED"
     ERROR = "ERROR"
 
+    @property
+    def is_terminal(self) -> bool:
+        return self in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.ERROR)
+
 
 @dataclass
 class Task:
@@ -30,6 +36,25 @@ class Task:
     status: TaskStatus
     source: TaskSource
     branch: Optional[str] = field(default=None)
+
+    @property
+    def has_scan_diagnostic(self) -> bool:
+        return any(self.result == failure.result() for failure in TaskFailure)
+
+    @property
+    def has_retryable_failure_result(self) -> bool:
+        if self.has_scan_diagnostic:
+            return True
+        result = self.result or {}
+        if "failure_stage" in result or "failure_code" in result:
+            return False
+        # Older agents stored the error with the normal result envelope.
+        error = result.get("error")
+        return isinstance(error, str) and bool(error)
+
+    @property
+    def is_retryable_failure(self) -> bool:
+        return self.status == TaskStatus.FAILED and self.has_retryable_failure_result
 
     @property
     def repository_url(self) -> str:
