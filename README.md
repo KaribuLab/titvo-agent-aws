@@ -265,6 +265,12 @@ No se serializa el texto crudo rechazado. Cambios de prompts/validación requier
 reconstruir la imagen del Agent antes de un nuevo análisis.
 
 
+### Diagnóstico de escaneos fallidos
+
+Para investigar un fallo técnico a partir del ID del escaneo, consulta el
+[runbook de diagnóstico](docs/scan-triage.md). Describe los campos seguros del
+resultado, la búsqueda en logs y las limitaciones ante reintentos.
+
 ### Resumen medido en AWS
 
 El resultado en DynamoDB incorpora `metrics` (tiempo y lotes), `usage` (llamadas,

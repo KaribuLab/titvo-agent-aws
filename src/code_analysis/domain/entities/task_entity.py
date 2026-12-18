@@ -17,6 +17,10 @@ class TaskStatus(Enum):
     FAILED = "FAILED"
     ERROR = "ERROR"
 
+    @property
+    def is_terminal(self) -> bool:
+        return self in (TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.ERROR)
+
 
 @dataclass
 class Task:

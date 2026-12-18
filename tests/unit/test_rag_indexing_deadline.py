@@ -169,6 +169,7 @@ async def test_timeout_prevents_analysis(clock):
         commit_hash="abc",
         args={},
         source=module.TaskSource.GITHUB,
+        status=module.TaskStatus.PENDING,
         mark_in_progress=MagicMock(),
     )
     with pytest.raises(TimeoutError):

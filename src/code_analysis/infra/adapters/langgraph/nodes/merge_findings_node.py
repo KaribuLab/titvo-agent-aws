@@ -26,6 +26,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
 from code_analysis.domain.entities.expert_result import ExpertIssue, normalize_code
+from code_analysis.domain.entities.task_failure import TaskFailure
 from code_analysis.domain.services.accepted_exceptions import apply_policy
 from code_analysis.domain.services.findings_merger import (
     FindingsMerger,
@@ -108,12 +109,19 @@ class MergeFindingsNode:
 
             mcp_error = state.get("mcp_error")
             error_message: str | None = None
+            failure: TaskFailure | None = None
             if mcp_error or scaned_files == 0:
                 status = "FAILED"
                 error_message = mcp_error or "No files scanned"
+                failure = (
+                    TaskFailure.RETRIEVAL_FAILED
+                    if mcp_error
+                    else TaskFailure.NO_FILES_SCANNED
+                )
             elif provider_error:
                 status = "FAILED"
                 error_message = f"Proveedor LLM no disponible: {provider_error}"
+                failure = TaskFailure.PROVIDER_UNAVAILABLE
             elif any(i.severity in ("CRITICAL", "HIGH") for i in active_issues):
                 status = "FAILED"
             elif active_issues or incomplete:
@@ -130,13 +138,14 @@ class MergeFindingsNode:
             }
             result["coverage"] = {
                 "complete": not bool(
-                    mcp_error or expert_errors or failed_batches or scaned_files == 0
+                    failure or expert_errors or failed_batches
                 ),
                 "errors": expert_errors,
                 "experts": expert_metadata,
             }
-            if error_message:
+            if failure:
                 result["error"] = error_message
+                result["failure_code"] = failure.name
             if incomplete:
                 result["incomplete"] = incomplete
 
@@ -165,6 +174,7 @@ class MergeFindingsNode:
                     "scaned_files": state.get("scaned_files", 0),
                     "issues": [],
                     "error": str(e),
+                    "failure_code": TaskFailure.MERGE_FAILED.name,
                     "coverage": {"complete": False, "errors": [str(e)]},
                 },
             }

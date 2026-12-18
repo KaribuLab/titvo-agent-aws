@@ -8,8 +8,10 @@ from datetime import datetime
 from time import monotonic
 from typing import Any, Dict
 
+from code_analysis.application.scan_failure import ScanFailure
 from code_analysis.domain.dto.result_dto import AnalysisStatus, ResultDto
 from code_analysis.domain.entities.task_entity import Task, TaskSource, TaskStatus
+from code_analysis.domain.entities.task_failure import TaskFailure
 from code_analysis.domain.notification_service import NotificationService
 from code_analysis.domain.ports.ia_agent import AbstractAgent, AgentMessage
 from code_analysis.domain.ports.rag_index_status_port import IRagIndexStatusPort
@@ -282,28 +284,42 @@ class AnalyseCodeUseCase:
 
     async def execute(self, task_id: str) -> Task:
         LOGGER.info("Executing analyse code use case with task id %s", task_id)
-        task = self.task_repository.get_task(task_id)
+        failure = ScanFailure(
+            task_id, TaskFailure.TASK_READ_FAILED, self.task_repository
+        )
+        with failure:
+            task = self.task_repository.get_task(task_id)
+            if task.status.is_terminal:
+                return task
+            return await self._execute(task_id, task, failure)
 
+    async def _execute(self, task_id: str, task: Task, failure: ScanFailure) -> Task:
+        failure.code = TaskFailure.TASK_INPUT_INVALID
         if not task.branch:
             raise ValueError(
                 f"Task {task_id} is missing required field 'branch'. "
                 "Ensure the trigger API sends TITVO_BRANCH."
             )
 
+        scan_mode = self._normalize_scan_mode(task.args.get("scan_mode"))
+        repository_url = task.repository_url
+        commit_hash = task.commit_hash
+        batch_id = str(task.args.get("batch_id") or "")
+
+        failure.code = TaskFailure.TASK_START_FAILED
         task.mark_in_progress()
         self.task_repository.update_task(task)
         LOGGER.debug("Marking task %s as in progress", task_id)
 
-        scan_mode = self._normalize_scan_mode(task.args.get("scan_mode"))
+        failure.code = TaskFailure.RAG_INDEX_FAILED
         if task.source == TaskSource.CLI:
-            await self._ensure_cli_rag_index(
-                task.repository_url, str(task.args.get("batch_id") or "")
-            )
+            await self._ensure_cli_rag_index(repository_url, batch_id)
         else:
             await self._ensure_rag_index(
-                task.repository_url, task.branch, task.commit_hash, scan_mode
+                repository_url, task.branch, commit_hash, scan_mode
             )
 
+        failure.code = TaskFailure.ANALYSIS_FAILED
         analysis_args = {**task.args, "scan_mode": scan_mode}
         content_args = ""
         for key, value in analysis_args.items():
@@ -354,12 +370,32 @@ class AnalyseCodeUseCase:
             self._trigger_delta_indexing(
                 task.repository_url, task.branch, task.commit_hash
             )
+        failure.code = TaskFailure.RESULT_INVALID
         agent_response.content = self.__sanitize_content_response(
             agent_response.content
         )
         LOGGER.debug("Sanitized agent response: %s", agent_response.content)
         result = json.loads(agent_response.content)
         LOGGER.info("Result: %s", result)
+        if result.get("error"):
+            self._log_failure(task_id, result)
+            failure.code = TaskFailure.from_analysis(result.get("failure_code"))
+            # Do not persist untrusted graph error details or claim coverage.
+            task.mark_failed(failure.record(), task.scaned_files)
+            return task
+        result.pop("failure_code", None)
+        result.pop("failure_stage", None)
+        status = result.get("status")
+        if status not in {entry.value for entry in AnalysisStatus}:
+            raise ValueError(f"Invalid status: {status}")
+        if (
+            status == AnalysisStatus.FAILED.value
+            and result.get("scaned_files") == 0
+            and not result.get("issues")
+        ):
+            failure.code = TaskFailure.NO_FILES_SCANNED
+            task.mark_failed(failure.record(), task.scaned_files)
+            return task
         result_dto = ResultDto(
             **{
                 **{
@@ -373,7 +409,9 @@ class AnalyseCodeUseCase:
                 "commit_hash": task.commit_hash,
             }
         )
+        failure.code = TaskFailure.NOTIFICATION_FAILED
         notifications_results = self.notification_service.send_notifications(result_dto)
+        failure.code = TaskFailure.RESULT_INVALID
         # Keep counts in DynamoDB while the existing HTML report holds findings.
         result["issues_count"] = len(result.get("issues", []))
         result["accepted_issues_count"] = sum(
@@ -385,24 +423,18 @@ class AnalyseCodeUseCase:
         # Remove issues from result if exists
         if "issues" in result:
             result.pop("issues")
-        status = result.get("status")
         LOGGER.info("Status: %s", status)
         result = {**result, **notifications_results}
-        try:
-            if status == AnalysisStatus.COMPLETED.value:
-                task.mark_completed(result, result.get("scaned_files"))
-                LOGGER.info("Marking task %s as completed", task_id)
-            elif status == AnalysisStatus.FAILED.value:
-                task.mark_failed(result, result.get("scaned_files"))
-                self._log_failure(task_id, result)
-            elif status == AnalysisStatus.WARNING.value:
-                LOGGER.error("Marking task %s as error", task_id)
-                task.mark_completed(result, result.get("scaned_files"))
-            else:
-                raise ValueError(f"Invalid status: {status}")
-        except Exception as e:
-            LOGGER.error("Error marking task %s as %s: %s", task_id, status, e)
-            task.mark_error()
+        if status == AnalysisStatus.COMPLETED.value:
+            task.mark_completed(result, result.get("scaned_files"))
+            LOGGER.info("Marking task %s as completed", task_id)
+        elif status == AnalysisStatus.FAILED.value:
+            task.mark_failed(result, result.get("scaned_files"))
+            self._log_failure(task_id, result)
+        elif status == AnalysisStatus.WARNING.value:
+            LOGGER.error("Marking task %s as error", task_id)
+            task.mark_completed(result, result.get("scaned_files"))
+        failure.code = TaskFailure.RESULT_WRITE_FAILED
         return self.task_repository.update_task(task)
 
 
