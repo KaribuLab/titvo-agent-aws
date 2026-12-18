@@ -100,8 +100,8 @@ class DynamoTaskRepository(ITaskRepository):
         LOGGER.debug("Expression attribute names: %s", expression_attribute_names)
         LOGGER.debug("Expression attribute values: %s", expression_attribute_values)
         condition = {}
-        if task.status == TaskStatus.IN_PROGRESS and task.has_scan_diagnostic:
-            # Reopen only the diagnostic that was read, not a newer terminal result.
+        if task.status == TaskStatus.IN_PROGRESS and task.has_retryable_failure_result:
+            # Reopen only the failure result that was read, not a newer terminal result.
             condition["ConditionExpression"] = (
                 "#status IN (:retry_failed, :status) AND #scan_result = :scan_result"
             )

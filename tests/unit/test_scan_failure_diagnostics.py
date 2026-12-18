@@ -259,8 +259,10 @@ async def test_persistence_error_does_not_mask_original(scan, caplog):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("status", "result", "exit_code"), [
-    ("COMPLETED", {}, 0), ("FAILED", {"issues_count": 1}, 0),
-    ("FAILED", {"error": "fixed diagnostic"}, 1), ("ERROR", {}, 1),
+    ("COMPLETED", {"error": "No files scanned"}, 0),
+    ("FAILED", {"issues_count": 1}, 0), ("FAILED", {"error": ""}, 0),
+    ("FAILED", {"error": "fixed diagnostic", "failure_code": "UNKNOWN"}, 1),
+    ("ERROR", {}, 1),
 ])
 async def test_retry_leaves_terminal_result_untouched(scan, status, result, exit_code):
     case, db = scan
@@ -412,6 +414,56 @@ async def test_batch_retries_persisted_diagnostic(
         assert case.agent.invoke.await_count == 2
         assert db.item == completed
         case.notification_service.send_notifications.assert_called_once()
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_after_read", [False, True])
+async def test_batch_retries_legacy_technical_failure(
+    scan, changed_after_read, monkeypatch, capsys
+):
+    case, db = scan
+    legacy_result = {
+        "status": "FAILED", "error": "No files scanned", "scaned_files": 0,
+        "issues_count": 0, "active_issues_count": 0, "accepted_issues_count": 0,
+        "coverage": {"complete": False, "errors": [], "experts": {}},
+    }
+    db.item = row("FAILED", legacy_result)
+    db.item["scaned_files"] = 0
+    monkeypatch.setenv("TITVO_SCAN_TASK_ID", "scan-1")
+    monkeypatch.setenv("TITVO_DYNAMO_TASK_TABLE_NAME", "test-table")
+    monkeypatch.setattr(entrypoint, "log_runtime_identity", Mock())
+    monkeypatch.setattr(entrypoint, "create_boto3_client", Mock(return_value=db))
+    monkeypatch.setattr(entrypoint, "_build_use_case", AsyncMock(return_value=case))
+
+    if changed_after_read:
+        concurrent = deepcopy(db.item)
+        concurrent["scan_result"]["error"] = "Newer provider failure"
+        update_item = db.update_item
+
+        def concurrent_update(**request):
+            db.item = deepcopy(concurrent)
+            return update_item(**request)
+
+        monkeypatch.setattr(db, "update_item", concurrent_update)
+        with pytest.raises(ClientError, match="ConditionalCheckFailedException"):
+            await entrypoint.main()
+        assert db.item == concurrent
+        case.agent.invoke.assert_not_awaited()
+        case.notification_service.send_notifications.assert_not_called()
+    else:
+        assert await entrypoint.main() == 0
+        case.agent.invoke.assert_awaited_once()
+        case.notification_service.send_notifications.assert_called_once()
+        assert db.item["status"] == "COMPLETED"
+        assert db.item["scaned_files"] == 1
+        assert db.item["scan_result"] == {
+            "status": "COMPLETED", "scaned_files": 1, "issues_count": 0,
+            "active_issues_count": 0, "accepted_issues_count": 0,
+        }
+    assert dynamo_json.loads(
+        db.writes[0]["ExpressionAttributeValues"][":scan_result"]
+    ) == legacy_result
     assert capsys.readouterr() == ("", "")
 
 

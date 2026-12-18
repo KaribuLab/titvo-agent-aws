@@ -28,8 +28,10 @@ identificadores internos de AWS ni el contenido del repositorio.
 ## Reintentos y límite de la garantía
 
 Batch puede volver a ejecutar el mismo ID si la fila sigue activa o quedó en
-`FAILED` con un diagnóstico técnico del agente. El fallo técnico sigue saliendo
-con código distinto de cero; un intento recuperado guarda su resultado normal.
+`FAILED` con un diagnóstico técnico del agente. Esto incluye registros antiguos
+con un `result.error` no vacío y sin `failure_stage` ni `failure_code`. El fallo
+técnico sigue saliendo con código distinto de cero; un intento recuperado guarda
+su resultado normal.
 No se reabre un escaneo completado ni un `FAILED` por hallazgos. El análisis no
 se reanuda: vuelve a empezar. Para solicitar un análisis nuevo, usa un nuevo ID.
 

@@ -42,8 +42,19 @@ class Task:
         return any(self.result == failure.result() for failure in TaskFailure)
 
     @property
+    def has_retryable_failure_result(self) -> bool:
+        if self.has_scan_diagnostic:
+            return True
+        result = self.result or {}
+        if "failure_stage" in result or "failure_code" in result:
+            return False
+        # Older agents stored the error with the normal result envelope.
+        error = result.get("error")
+        return isinstance(error, str) and bool(error)
+
+    @property
     def is_retryable_failure(self) -> bool:
-        return self.status == TaskStatus.FAILED and self.has_scan_diagnostic
+        return self.status == TaskStatus.FAILED and self.has_retryable_failure_result
 
     @property
     def repository_url(self) -> str:
