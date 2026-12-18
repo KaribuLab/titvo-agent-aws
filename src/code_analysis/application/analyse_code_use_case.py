@@ -289,7 +289,7 @@ class AnalyseCodeUseCase:
         )
         with failure:
             task = self.task_repository.get_task(task_id)
-            if task.status.is_terminal:
+            if task.status.is_terminal and not task.is_retryable_failure:
                 return task
             return await self._execute(task_id, task, failure)
 
@@ -365,7 +365,6 @@ class AnalyseCodeUseCase:
         )
         LOGGER.debug("Sending message to agent: %s", message.content)
         agent_response = await self.agent.invoke(message)
-        LOGGER.debug("Agent response: %s", agent_response.content)
         if task.source != TaskSource.CLI:
             self._trigger_delta_indexing(
                 task.repository_url, task.branch, task.commit_hash
@@ -374,15 +373,15 @@ class AnalyseCodeUseCase:
         agent_response.content = self.__sanitize_content_response(
             agent_response.content
         )
-        LOGGER.debug("Sanitized agent response: %s", agent_response.content)
         result = json.loads(agent_response.content)
-        LOGGER.info("Result: %s", result)
         if result.get("error"):
-            self._log_failure(task_id, result)
             failure.code = TaskFailure.from_analysis(result.get("failure_code"))
-            # Do not persist untrusted graph error details or claim coverage.
-            task.mark_failed(failure.record(), task.scaned_files)
+            # Do not log or persist untrusted graph error details or claim coverage.
+            safe_result = failure.record()
+            self._log_failure(task_id, safe_result)
+            task.mark_failed(safe_result, task.scaned_files)
             return task
+        LOGGER.info("Result: %s", result)
         result.pop("failure_code", None)
         result.pop("failure_stage", None)
         status = result.get("status")

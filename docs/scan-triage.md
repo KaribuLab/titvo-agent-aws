@@ -27,11 +27,11 @@ identificadores internos de AWS ni el contenido del repositorio.
 
 ## Reintentos y límite de la garantía
 
-Un reintento del mismo ID no reabre una fila terminal: conserva el primer
-resultado terminal y su código de salida (no cero ante un diagnóstico técnico,
-cero para hallazgos). Si el intento anterior no persistió nada y la fila sigue
-activa, un reintento puede volver a ejecutar la tarea; no se reanuda el análisis.
-Para solicitar un análisis nuevo, usa un nuevo ID.
+Batch puede volver a ejecutar el mismo ID si la fila sigue activa o quedó en
+`FAILED` con un diagnóstico técnico del agente. El fallo técnico sigue saliendo
+con código distinto de cero; un intento recuperado guarda su resultado normal.
+No se reabre un escaneo completado ni un `FAILED` por hallazgos. El análisis no
+se reanuda: vuelve a empezar. Para solicitar un análisis nuevo, usa un nuevo ID.
 
 La escritura del diagnóstico es condicional y no recrea filas ni sobrescribe
 resultados terminales. No protege frente a otros escritores sin condición. El

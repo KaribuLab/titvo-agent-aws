@@ -214,13 +214,23 @@ async def main() -> int:
         failure.repository = task_repository
         failure.code = TaskFailure.TASK_READ_FAILED
         task = task_repository.get_task(task_id)
-        if task.status.is_terminal:
+        if task.status.is_terminal and not task.is_retryable_failure:
             LOGGER.info("Task %s already terminal: %s", task_id, task.status.value)
             return exit_code_for_task(task)
         failure.code = TaskFailure.CONFIGURATION_FAILED
         use_case = await _build_use_case(task_id, task_repository, task.source)
 
-    return exit_code_for_task(await use_case.execute(task_id))
+    task = await use_case.execute(task_id)
+    exit_code = exit_code_for_task(task)
+    if exit_code:
+        LOGGER.error(
+            "Task %s ended with status %s: %s. Exiting with code %d",
+            task_id,
+            task.status.value,
+            task.result["error"] if task.has_scan_diagnostic else None,
+            exit_code,
+        )
+    return exit_code
 
 
 async def _build_use_case(

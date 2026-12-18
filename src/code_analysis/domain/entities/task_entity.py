@@ -3,6 +3,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, Optional
 
+from code_analysis.domain.entities.task_failure import TaskFailure
+
 
 class TaskSource(Enum):
     GITHUB = "github"
@@ -34,6 +36,14 @@ class Task:
     status: TaskStatus
     source: TaskSource
     branch: Optional[str] = field(default=None)
+
+    @property
+    def has_scan_diagnostic(self) -> bool:
+        return any(self.result == failure.result() for failure in TaskFailure)
+
+    @property
+    def is_retryable_failure(self) -> bool:
+        return self.status == TaskStatus.FAILED and self.has_scan_diagnostic
 
     @property
     def repository_url(self) -> str:

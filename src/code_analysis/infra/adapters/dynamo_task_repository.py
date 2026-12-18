@@ -99,12 +99,22 @@ class DynamoTaskRepository(ITaskRepository):
         LOGGER.debug("Update expression: %s", update_expression)
         LOGGER.debug("Expression attribute names: %s", expression_attribute_names)
         LOGGER.debug("Expression attribute values: %s", expression_attribute_values)
+        condition = {}
+        if task.status == TaskStatus.IN_PROGRESS and task.has_scan_diagnostic:
+            # Reopen only the diagnostic that was read, not a newer terminal result.
+            condition["ConditionExpression"] = (
+                "#status IN (:retry_failed, :status) AND #scan_result = :scan_result"
+            )
+            expression_attribute_values[":retry_failed"] = {
+                "S": TaskStatus.FAILED.value
+            }
         self.dynamo_client.update_item(
             TableName=self.table_name,
             Key={"scan_id": {"S": task.id}},
             UpdateExpression=update_expression,
             ExpressionAttributeNames=expression_attribute_names,
             ExpressionAttributeValues=expression_attribute_values,
+            **condition,
         )
         return task
 

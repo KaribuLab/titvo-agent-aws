@@ -469,6 +469,7 @@ async def test_failed_with_error_logs_cause(caplog):
 
     task.mark_failed.assert_called_once()
     assert "infrastructure error" in caplog.text
-    assert "429 credit_balance_exhausted" in caplog.text
-    assert "5 de 5 lotes fallaron" in caplog.text
-    assert "owasp_web: batch 1 failed" in caplog.text
+    assert "No se pudo ejecutar el análisis." in caplog.text
+    assert "429 credit_balance_exhausted" not in caplog.text
+    assert "5 de 5 lotes fallaron" not in caplog.text
+    assert "owasp_web: batch 1 failed" not in caplog.text

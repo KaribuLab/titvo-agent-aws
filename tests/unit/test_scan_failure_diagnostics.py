@@ -1,6 +1,7 @@
 """Scan triage through the agent application and an isolated DynamoDB client."""
 
 import json
+import logging
 from copy import deepcopy
 from unittest.mock import AsyncMock, Mock
 
@@ -58,16 +59,29 @@ class IsolatedDynamo:
             raise self.write_error
         condition = request.get("ConditionExpression")
         if condition:
-            assert condition == (
-                "attribute_exists(#scan_id) AND #status IN (:pending, :in_progress)"
-            )
             names = request["ExpressionAttributeNames"]
             values = request["ExpressionAttributeValues"]
-            assert names["#scan_id"] == "scan_id" and names["#status"] == "status"
-            assert values[":pending"] == {"S": "PENDING"}
-            assert values[":in_progress"] == {"S": "IN_PROGRESS"}
+            assert names["#status"] == "status"
             status = self.item and self.item.get("status")
-            if status not in ("PENDING", "IN_PROGRESS"):
+            if condition == (
+                "attribute_exists(#scan_id) AND #status IN (:pending, :in_progress)"
+            ):
+                assert names["#scan_id"] == "scan_id"
+                assert values[":pending"] == {"S": "PENDING"}
+                assert values[":in_progress"] == {"S": "IN_PROGRESS"}
+                allowed = status in ("PENDING", "IN_PROGRESS")
+            else:
+                assert condition == (
+                    "#status IN (:retry_failed, :status) "
+                    "AND #scan_result = :scan_result"
+                )
+                assert names["#scan_result"] == "scan_result"
+                assert values[":retry_failed"] == {"S": "FAILED"}
+                assert values[":status"] == {"S": "IN_PROGRESS"}
+                allowed = status in ("FAILED", "IN_PROGRESS") and self.item.get(
+                    "scan_result"
+                ) == dynamo_json.loads(values[":scan_result"])
+            if not allowed:
                 raise ClientError(
                     {"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem"
                 )
@@ -336,6 +350,69 @@ async def test_startup_failure_records_diagnostic_when_task_table_known(
         assert db.writes == []
         assert failure_event["code"] == "BOOTSTRAP_FAILED"
         assert failure_event["persistence"] == "unavailable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("concurrent_status", [None, "COMPLETED", "FAILED", "no-retry"])
+async def test_batch_retries_persisted_diagnostic(
+    scan, concurrent_status, monkeypatch, caplog, capsys
+):
+    case, db = scan
+    monkeypatch.setenv("TITVO_SCAN_TASK_ID", "scan-1")
+    monkeypatch.setenv("TITVO_DYNAMO_TASK_TABLE_NAME", "test-table")
+    monkeypatch.setattr(entrypoint, "log_runtime_identity", Mock())
+    monkeypatch.setattr(entrypoint, "create_boto3_client", Mock(return_value=db))
+    monkeypatch.setattr(entrypoint, "_build_use_case", AsyncMock(return_value=case))
+    recovery = case.agent.invoke.return_value
+    case.agent.invoke.side_effect = [
+        AgentResponse(
+            content=json.dumps({"status": "FAILED", "error": RAW_ERROR}), metadata={}
+        ),
+        recovery,
+    ]
+    assert await entrypoint.main() == 1
+    assert db.item["status"] == "FAILED"
+    assert db.item["scaned_files"] == 7
+    error = "No se pudo ejecutar el análisis."
+    assert db.item["scan_result"] == diagnostic("analysis", "ANALYSIS_FAILED", error)
+    assert event(caplog)["persistence"] == "persisted"
+    case.notification_service.send_notifications.assert_not_called()
+
+    if concurrent_status == "no-retry":
+        expected = f"Task scan-1 ended with status FAILED: {error}. Exiting with code 1"
+        assert (entrypoint.__name__, logging.ERROR, expected) in caplog.record_tuples
+        assert RAW_ERROR not in caplog.text
+        assert capsys.readouterr() == ("", "")
+        return
+
+    caplog.clear()
+    if concurrent_status:
+        concurrent = row(concurrent_status, {"issues_count": 12})
+        update_item = db.update_item
+
+        def concurrent_update(**request):
+            db.item = deepcopy(concurrent)
+            return update_item(**request)
+
+        monkeypatch.setattr(db, "update_item", concurrent_update)
+        with pytest.raises(ClientError, match="ConditionalCheckFailedException"):
+            await entrypoint.main()
+        assert db.item == concurrent
+        assert case.agent.invoke.await_count == 1
+        case.notification_service.send_notifications.assert_not_called()
+        assert event(caplog)["persistence"] == "skipped"
+    else:
+        assert await entrypoint.main() == 0
+        assert case.agent.invoke.await_count == 2
+        assert db.item["status"] == "COMPLETED"
+        assert db.item["scaned_files"] == 1
+        assert "failure_code" not in db.item["scan_result"]
+        completed = deepcopy(db.item)
+        assert await entrypoint.main() == 0
+        assert case.agent.invoke.await_count == 2
+        assert db.item == completed
+        case.notification_service.send_notifications.assert_called_once()
+    assert capsys.readouterr() == ("", "")
 
 
 @pytest.mark.asyncio
