@@ -285,3 +285,17 @@ consultar `titvo-dev/tools/cli/README.md` y sus ramas de laboratorio.
 Validación: 345 pruebas unitarias con Python 3.13 y `uv.lock` en Docker;
 MiniStack comprueba además snapshots, múltiples lotes y rechazo de paquetes
 corruptos sin llamadas a modelos reales. No se ha desplegado esta rama en AWS.
+
+## Despliegue a staging
+
+El workflow `.github/workflows/deploy-to-staging.yml` despliega el componente en el ambiente staging
+cuando hay un push a la rama `staging` (o a mano con `workflow_dispatch`). Es una copia de
+`deploy-to-aws.yml` (producción, `main`); sólo cambian:
+
+- `AWS_REGION=us-east-1` (producción: `us-east-2`).
+- `AWS_STAGE=staging`: los recursos quedan como `*-staging` y leen `/tvo/security-scan/staging/infra/...`.
+- Imagen: repositorio ECR `tvo-agent-ecr-staging` en `us-east-1`, tags `latest` y SHA.
+
+Usa los mismos secretos de organización que producción: `AWS_TITVO_BATCH_ROLE_TO_ASSUME` (rol OIDC) y
+`AWS_TITVO_ACCOUNT_ID`. Requiere que la infraestructura base de staging ya esté desplegada.
+
