@@ -76,7 +76,7 @@ def main_runtime(monkeypatch):
     ):
         monkeypatch.setenv(key, "test")
     monkeypatch.delenv("TITVO_RAG_INDEXER_BUCKET", raising=False)
-    task = SimpleNamespace(source=TaskSource.GITHUB, status=TaskStatus.COMPLETED)
+    task = SimpleNamespace(source=TaskSource.GITHUB, status=TaskStatus.IN_PROGRESS)
     repo = MagicMock()
     repo.get_task.return_value = task
     values = {
@@ -115,7 +115,9 @@ def main_runtime(monkeypatch):
         entrypoint, "create_langgraph_agent", AsyncMock(return_value=(MagicMock(), ""))
     )
     use_case = MagicMock()
-    use_case.execute = AsyncMock(return_value=task)
+    use_case.execute = AsyncMock(
+        return_value=SimpleNamespace(status=TaskStatus.COMPLETED)
+    )
     constructor = MagicMock(return_value=use_case)
     monkeypatch.setattr(entrypoint, "AnalyseCodeUseCase", constructor)
     return task, provider, values, constructor

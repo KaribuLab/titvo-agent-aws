@@ -3,9 +3,11 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from botocore.exceptions import ClientError
 from dynamodb_json import json_util as dynamo_json
 
 from code_analysis.domain.entities.task_entity import Task, TaskSource, TaskStatus
+from code_analysis.domain.entities.task_failure import TaskFailure
 from code_analysis.domain.ports.task_repository import ITaskRepository
 
 LOGGER = logging.getLogger(__name__)
@@ -18,7 +20,9 @@ class DynamoTaskRepository(ITaskRepository):
 
     def get_task(self, task_id: str) -> Task:
         response = self.dynamo_client.get_item(
-            TableName=self.table_name, Key={"scan_id": {"S": task_id}}
+            TableName=self.table_name,
+            Key={"scan_id": {"S": task_id}},
+            ConsistentRead=True,
         )
         item = dynamo_json.loads(response["Item"])
         created_at = item["created_at"]
@@ -95,11 +99,55 @@ class DynamoTaskRepository(ITaskRepository):
         LOGGER.debug("Update expression: %s", update_expression)
         LOGGER.debug("Expression attribute names: %s", expression_attribute_names)
         LOGGER.debug("Expression attribute values: %s", expression_attribute_values)
+        condition = {}
+        if task.status == TaskStatus.IN_PROGRESS and task.has_retryable_failure_result:
+            # Reopen only the failure result that was read, not a newer terminal result.
+            condition["ConditionExpression"] = (
+                "#status IN (:retry_failed, :status) AND #scan_result = :scan_result"
+            )
+            expression_attribute_values[":retry_failed"] = {
+                "S": TaskStatus.FAILED.value
+            }
         self.dynamo_client.update_item(
             TableName=self.table_name,
             Key={"scan_id": {"S": task.id}},
             UpdateExpression=update_expression,
             ExpressionAttributeNames=expression_attribute_names,
             ExpressionAttributeValues=expression_attribute_values,
+            **condition,
         )
         return task
+
+    def record_failure(self, task_id: str, failure: TaskFailure) -> bool:
+        try:
+            self.dynamo_client.update_item(
+                TableName=self.table_name,
+                Key={"scan_id": {"S": task_id}},
+                ConditionExpression=(
+                    "attribute_exists(#scan_id) AND #status IN (:pending, :in_progress)"
+                ),
+                UpdateExpression=(
+                    "set #scan_result = :scan_result, #updated_at = :updated_at, "
+                    "#status = :failed"
+                ),
+                ExpressionAttributeNames={
+                    "#scan_id": "scan_id",
+                    "#scan_result": "scan_result",
+                    "#updated_at": "updated_at",
+                    "#status": "status",
+                },
+                ExpressionAttributeValues={
+                    ":scan_result": {
+                        "M": json.loads(dynamo_json.dumps(failure.result()))
+                    },
+                    ":updated_at": {"S": datetime.now().isoformat()},
+                    ":pending": {"S": TaskStatus.PENDING.value},
+                    ":in_progress": {"S": TaskStatus.IN_PROGRESS.value},
+                    ":failed": {"S": TaskStatus.FAILED.value},
+                },
+            )
+        except ClientError as exc:
+            if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+        return True

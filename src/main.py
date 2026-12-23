@@ -21,7 +21,9 @@ from code_analysis.application.analyse_code_use_case import (
     AnalyseCodeUseCase,
     exit_code_for_task,
 )
+from code_analysis.application.scan_failure import ScanFailure
 from code_analysis.domain.entities.task_entity import TaskSource
+from code_analysis.domain.entities.task_failure import TaskFailure
 from code_analysis.domain.notification_service import NotificationService
 from code_analysis.domain.ports.ia_agent import AsyncAgentToolsFactory
 from code_analysis.infra.adapters.cli_snapshot import CliSnapshotRepository
@@ -197,14 +199,43 @@ async def create_langgraph_agent(
 
 async def main() -> int:
     task_id = os.getenv("TITVO_SCAN_TASK_ID")
-    log_runtime_identity(task_id)
-    LOGGER.debug("Starting the application with task id %s", task_id)
-    if task_id is None:
-        raise ValueError("TITVO_SCAN_TASK_ID is not set")
-    task_table_name = os.getenv("TITVO_DYNAMO_TASK_TABLE_NAME")
-    LOGGER.debug("Task table name %s", task_table_name)
-    if task_table_name is None:
-        raise ValueError("TITVO_DYNAMO_TASK_TABLE_NAME is not set")
+    with ScanFailure(task_id, TaskFailure.BOOTSTRAP_FAILED) as failure:
+        log_runtime_identity(task_id)
+        LOGGER.debug("Starting the application with task id %s", task_id)
+        if not task_id:
+            raise ValueError("TITVO_SCAN_TASK_ID is not set")
+        task_table_name = os.getenv("TITVO_DYNAMO_TASK_TABLE_NAME")
+        if not task_table_name:
+            raise ValueError("TITVO_DYNAMO_TASK_TABLE_NAME is not set")
+        task_repository = DynamoTaskRepository(
+            dynamo_client=create_boto3_client("dynamodb"),
+            table_name=task_table_name,
+        )
+        failure.repository = task_repository
+        failure.code = TaskFailure.TASK_READ_FAILED
+        task = task_repository.get_task(task_id)
+        if task.status.is_terminal and not task.is_retryable_failure:
+            LOGGER.info("Task %s already terminal: %s", task_id, task.status.value)
+            return exit_code_for_task(task)
+        failure.code = TaskFailure.CONFIGURATION_FAILED
+        use_case = await _build_use_case(task_id, task_repository, task.source)
+
+    task = await use_case.execute(task_id)
+    exit_code = exit_code_for_task(task)
+    if exit_code:
+        LOGGER.error(
+            "Task %s ended with status %s: %s. Exiting with code %d",
+            task_id,
+            task.status.value,
+            task.result["error"] if task.has_scan_diagnostic else None,
+            exit_code,
+        )
+    return exit_code
+
+
+async def _build_use_case(
+    task_id: str, task_repository: DynamoTaskRepository, source: TaskSource
+) -> AnalyseCodeUseCase:
     config_table_name = os.getenv("TITVO_DYNAMO_CONFIGURATION_TABLE_NAME")
     LOGGER.debug("Config table name %s", config_table_name)
     if config_table_name is None:
@@ -240,13 +271,7 @@ async def main() -> int:
             ),
         ),
     )
-    task_repository = DynamoTaskRepository(
-        dynamo_client=create_boto3_client("dynamodb"),
-        table_name=task_table_name,
-    )
-
-    task = task_repository.get_task(task_id)
-    cli_source = task.source == TaskSource.CLI
+    cli_source = source == TaskSource.CLI
     rag_indexing_timeout_seconds = read_rag_indexing_timeout_seconds(
         configuration_provider
     )
@@ -371,7 +396,7 @@ async def main() -> int:
     rag_index_status = create_s3_rag_index_status_adapter()
     rag_indexer_trigger = create_rag_indexer_batch_trigger()
 
-    analyse_code_use_case = AnalyseCodeUseCase(
+    return AnalyseCodeUseCase(
         task_repository=task_repository,
         agent=agent,
         content_template=content_template,
@@ -380,20 +405,6 @@ async def main() -> int:
         rag_indexer_trigger=rag_indexer_trigger,
         rag_indexing_timeout_seconds=rag_indexing_timeout_seconds,
     )
-    task = await analyse_code_use_case.execute(task_id)
-    exit_code = exit_code_for_task(task)
-    if exit_code:
-        # The task is already persisted as FAILED/ERROR in DynamoDB, so the
-        # status API never consults the Batch job for it. A non-zero exit only
-        # makes the Batch job itself show as FAILED for operators.
-        LOGGER.error(
-            "Task %s ended with status %s: %s. Exiting with code %d",
-            task_id,
-            task.status.value,
-            (task.result or {}).get("error"),
-            exit_code,
-        )
-    return exit_code
 
 
 if __name__ == "__main__":

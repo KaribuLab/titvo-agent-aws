@@ -123,7 +123,7 @@ async def test_execute_persists_incomplete_in_task_result(monkeypatch):
     import json as _json
     from unittest.mock import AsyncMock
 
-    from code_analysis.domain.entities.task_entity import Task, TaskSource
+    from code_analysis.domain.entities.task_entity import Task, TaskSource, TaskStatus
 
     incomplete = {
         "failed_batches": [
@@ -144,6 +144,7 @@ async def test_execute_persists_incomplete_in_task_result(monkeypatch):
     task.repository_url = "https://github.com/org/repo"
     task.commit_hash = "abc123"
     task.args = {"scan_mode": "commit"}
+    task.status = TaskStatus.PENDING
     task.source = TaskSource.GITHUB
 
     task_repository = MagicMock()
@@ -184,9 +185,12 @@ async def test_execute_mcp_error_marks_task_failed_instead_of_crashing():
     import json as _json
     from unittest.mock import AsyncMock
 
-    from code_analysis.domain.entities.task_entity import Task, TaskSource
+    from code_analysis.domain.entities.task_entity import Task, TaskSource, TaskStatus
+    from code_analysis.domain.entities.task_failure import TaskFailure
 
     task = MagicMock(spec=Task)
+    task.status = TaskStatus.PENDING
+    task.scaned_files = 0
     task.branch = "main"
     task.repository_url = "https://github.com/org/repo"
     task.commit_hash = "abc123"
@@ -205,6 +209,7 @@ async def test_execute_mcp_error_marks_task_failed_instead_of_crashing():
                     "scaned_files": 0,
                     "issues": [],
                     "error": "No files in commit",
+                    "failure_code": "RETRIEVAL_FAILED",
                 }
             ),
             metadata={},
@@ -228,7 +233,11 @@ async def test_execute_mcp_error_marks_task_failed_instead_of_crashing():
     await use_case.execute("task-1")
 
     task.mark_failed.assert_called_once()
-    assert task.mark_failed.call_args.args[0]["error"] == "No files in commit"
+    assert task.mark_failed.call_args.args == (TaskFailure.RETRIEVAL_FAILED.result(), 0)
+    task_repository.record_failure.assert_called_once_with(
+        "task-1", TaskFailure.RETRIEVAL_FAILED
+    )
+    notification_service.send_notifications.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -401,9 +410,11 @@ async def test_failed_with_error_logs_cause(caplog):
     import json as _json
     from unittest.mock import AsyncMock, MagicMock
 
-    from code_analysis.domain.entities.task_entity import Task, TaskSource
+    from code_analysis.domain.entities.task_entity import Task, TaskSource, TaskStatus
 
     task = MagicMock(spec=Task)
+    task.status = TaskStatus.PENDING
+    task.scaned_files = 0
     task.branch = "main"
     task.repository_url = "https://github.com/org/repo"
     task.commit_hash = "abc123"
@@ -458,6 +469,7 @@ async def test_failed_with_error_logs_cause(caplog):
 
     task.mark_failed.assert_called_once()
     assert "infrastructure error" in caplog.text
-    assert "429 credit_balance_exhausted" in caplog.text
-    assert "5 de 5 lotes fallaron" in caplog.text
-    assert "owasp_web: batch 1 failed" in caplog.text
+    assert "No se pudo ejecutar el análisis." in caplog.text
+    assert "429 credit_balance_exhausted" not in caplog.text
+    assert "5 de 5 lotes fallaron" not in caplog.text
+    assert "owasp_web: batch 1 failed" not in caplog.text
